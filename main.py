@@ -1,18 +1,51 @@
 import argparse
+import configparser
 import os
 import re
 import sys
 
 from pick import pick
 
-import config
+import qo_utils.spoofbuz as spoofbuz
 from qo_utils import downloader, qopy
 from qo_utils.search import Search
 
+OS_CONFIG = os.path.join(os.environ["HOME"], ".config") or os.environ.get("APPDATA")
+CONFIG_PATH = os.path.join(OS_CONFIG, "qobuz-dl")
+CONFIG_FILE = os.path.join(CONFIG_PATH, "config.ini")
 
-def getArgs():
+
+def reset_config(config_file):
+    print("Creating config file: " + config_file)
+    config = configparser.ConfigParser()
+    config["DEFAULT"]["email"] = input("\nEnter your email:\n- ")
+    config["DEFAULT"]["password"] = input("\nEnter your password\n- ")
+    config["DEFAULT"]["default_folder"] = (
+        input("\nFolder for downloads (leave empy for default 'Qobuz Downloads')\n- ")
+        or "Qobuz Downloads"
+    )
+    config["DEFAULT"]["default_quality"] = (
+        input(
+            "\nDownload quality (5, 6, 7, 27) "
+            "[320, LOSSLESS, 24B <96KHZ, 24B >96KHZ]"
+            "\n(leave empy for default '6')\n- "
+        )
+        or "6"
+    )
+    config["DEFAULT"]["default_limit"] = "10"
+    print("Getting tokens. Please wait...")
+    spoofer = spoofbuz.Spoofer()
+    config["DEFAULT"]["app_id"] = str(spoofer.getAppId())
+    config["DEFAULT"]["secrets"] = ",".join(spoofer.getSecrets().values())
+    with open(config_file, "w") as configfile:
+        config.write(configfile)
+    print("Config file updated.")
+
+
+def getArgs(default_quality=6, default_limit=10, default_folder="Qobuz Downloads"):
     parser = argparse.ArgumentParser(prog="python3 main.py")
     parser.add_argument("-a", action="store_true", help="enable albums-only search")
+    parser.add_argument("-r", action="store_true", help="create/reset config file")
     parser.add_argument(
         "-i",
         metavar="Album/track URL",
@@ -21,22 +54,20 @@ def getArgs():
     parser.add_argument(
         "-q",
         metavar="int",
-        default=config.default_quality,
+        default=default_quality,
         help="quality for url input mode (5, 6, 7, 27) (default: 6)",
     )
     parser.add_argument(
         "-l",
         metavar="int",
-        default=config.default_limit,
+        default=default_limit,
         help="limit of search results by type (default: 10)",
     )
     parser.add_argument(
         "-d",
         metavar="PATH",
-        default=config.default_folder,
-        help="custom directory for downloads (default: '{}')".format(
-            config.default_folder
-        ),
+        default=default_folder,
+        help="custom directory for downloads (default: '{}')".format(default_folder),
     )
     return parser.parse_args()
 
@@ -151,9 +182,42 @@ def interactive(Qz, path, limit, tracks=True):
 
 
 def main():
-    arguments = getArgs()
+    if not os.path.isdir(CONFIG_PATH) or not os.path.isfile(CONFIG_FILE):
+        try:
+            os.mkdir(CONFIG_PATH)
+        except FileExistsError:
+            pass
+        reset_config(CONFIG_FILE)
+
+    email = None
+    password = None
+    app_id = None
+    secrets = None
+
+    config = configparser.ConfigParser()
+    config.read(CONFIG_FILE)
+
+    try:
+        email = config["DEFAULT"]["email"]
+        password = config["DEFAULT"]["password"]
+        default_folder = config["DEFAULT"]["default_folder"]
+        default_limit = config["DEFAULT"]["default_limit"]
+        default_quality = config["DEFAULT"]["default_quality"]
+        app_id = config["DEFAULT"]["app_id"]
+        secrets = [
+            secret for secret in config["DEFAULT"]["secrets"].split(",") if secret
+        ]
+        arguments = getArgs(default_quality, default_limit, default_folder)
+    except KeyError:
+        print("Your config file is corrupted! Run 'qobuz-dl -r' to fix this\n")
+        arguments = getArgs()
+
+    if arguments.r:
+        sys.exit(reset_config(CONFIG_FILE))
+
     directory = musicDir(arguments.d) + "/"
-    Qz = qopy.Client(config.email, config.password)
+    Qz = qopy.Client(email, password, app_id, secrets)
+
     if not arguments.i:
         interactive(Qz, directory, arguments.l, not arguments.a)
     else:
